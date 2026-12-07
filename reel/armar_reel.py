@@ -35,11 +35,11 @@ F_SERIF_N = AQUI / "fuentes/cormorant.ttf"
 # Las 4 primeras flotan sobre clips de naturaleza oscurecidos; la última es el cierre
 # de marca sobre crema. Zona segura de Instagram: texto al centro.
 TARJETAS = [
-    (["ESTE FIN", "DE SEMANA"], 1.3, F_SANS, 84, 14, CREMA),
-    (["retiro inmersivo", "en la naturaleza"], 2.0, F_SERIF, 150, 0, CREMA),
-    (["QUEDA UN", "SOLO LUGAR"], 1.7, F_SANS, 92, 16, CREMA),
-    (["dejá de pensarla", "tanto y vení"], 2.2, F_SERIF, 150, 0, CREMA),
-    (["UN CAMINO", "CON CORAZÓN"], 3.0, F_SERIF_N, 170, 10, VERDE),
+    (["ESTE FIN", "DE SEMANA"], 1.0, F_SANS, 84, 14, CREMA),
+    (["retiro inmersivo", "en la naturaleza"], 1.5, F_SERIF, 150, 0, CREMA),
+    (["QUEDA UN", "SOLO LUGAR"], 1.2, F_SANS, 92, 16, CREMA),
+    (["dejá de pensarla", "tanto y vení"], 1.8, F_SERIF, 150, 0, CREMA),
+    (["UN CAMINO", "CON CORAZÓN"], 2.8, F_SERIF_N, 170, 10, VERDE),
 ]
 FINAL = len(TARJETAS) - 1
 VIDS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
@@ -59,64 +59,78 @@ def duracion(path):
     return float(out.strip() or 0)
 
 
-ENC = ["-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
+ENC = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
        "-r", str(FPS), "-an"]
-# Look de "flash": un poco más de contraste y color, y un destello blanco al cortar.
-GRADO = "eq=contrast=1.08:saturation=1.18:brightness=0.01"
-CUADRO = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+# Look limpio: un poco de contraste y color, grano muy fino de película.
+GRADO = ("eq=contrast=1.12:saturation=1.15:brightness=0.0:gamma=0.97,"
+         "noise=alls=5:allf=t,unsharp=5:5:0.5")
+CUADRO = f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W*2}:{H*2},setsar=1"
 
 
-def segmento_video(src, inicio, dur, out):
-    # zoom suave hacia adentro durante el corte
-    zoom = (f"zoompan=z='1+0.06*on/{int(dur*FPS)}':d=1:s={W}x{H}:fps={FPS}"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'")
-    vf = (f"fps={FPS},{CUADRO},{zoom},{GRADO},"
-          f"fade=t=in:st=0:d=0.1:color=white")
+def zoom_expr(n, k):
+    """Golpe de zoom: alterna entrar y salir para que cada corte empuje distinto."""
+    return (f"1+0.14*on/{n}" if k % 2 == 0 else f"1.14-0.14*on/{n}")
+
+
+def vf_corte(dur, k, flash):
+    n = max(2, int(dur * FPS))
+    vf = (f"fps={FPS},{CUADRO},"
+          f"zoompan=z='{zoom_expr(n, k)}':d=1:s={W}x{H}:fps={FPS}"
+          f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',{GRADO}")
+    if flash:   # destello blanco de 3 cuadros al golpe
+        vf += ",fade=t=in:st=0:d=0.1:color=white"
+    return vf
+
+
+def segmento_video(src, inicio, dur, out, k, flash):
     run(["ffmpeg", "-y", "-ss", f"{inicio:.2f}", "-t", f"{dur:.2f}", "-i", str(src),
-         "-vf", vf, "-t", f"{dur:.2f}", *ENC, str(out)])
+         "-vf", vf_corte(dur, k, flash), "-t", f"{dur:.2f}", *ENC, str(out)])
 
 
-def segmento_foto(src, dur, out, k):
-    n = int(dur * FPS)
-    sentido = "1+0.10*on/%d" % n if k % 2 == 0 else "1.10-0.10*on/%d" % n
-    vf = (f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,crop={W*2}:{H*2},"
-          f"zoompan=z='{sentido}':d={n}:s={W}x{H}:fps={FPS}"
-          f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',{GRADO},"
-          f"fade=t=in:st=0:d=0.1:color=white")
-    run(["ffmpeg", "-y", "-loop", "1", "-i", str(src), "-vf", vf,
+def segmento_foto(src, dur, out, k, flash):
+    run(["ffmpeg", "-y", "-loop", "1", "-i", str(src), "-vf", vf_corte(dur, k, flash),
          "-t", f"{dur:.2f}", *ENC, str(out)])
 
 
-def hacer_flashes(clips_dir, total, corte, tmp, semilla):
-    vids = VIDS
+def ritmo_trailer(total, inicio, minimo):
+    """Cortes que se aceleran como el montaje de un trailer: largo → relámpago."""
+    durs, t, d = [], 0.0, inicio
+    while t < total:
+        d = max(minimo, d * 0.90)
+        d = round(d * 30) / 30
+        durs.append(d)
+        t += d
+    return durs
+
+
+def hacer_flashes(clips_dir, total, corte, minimo, tmp, semilla):
     archivos = sorted(p for p in clips_dir.iterdir() if p.suffix.lower() in VIDS | FOTOS)
     if not archivos:
         sys.exit(f"No hay clips en {clips_dir}. Poné ahí tus videos/fotos de naturaleza.")
     rnd = random.Random(semilla)
-    n = max(1, round(total / corte))
-    # reparto parejo: da la vuelta por todos los archivos las veces que haga falta
-    orden = []
-    while len(orden) < n:
+    durs = ritmo_trailer(total, corte, minimo)
+    orden, previo = [], None
+    while len(orden) < len(durs):
         lote = archivos[:]
         rnd.shuffle(lote)
+        if lote[0] == previo and len(lote) > 1:
+            lote[0], lote[-1] = lote[-1], lote[0]
         orden += lote
-    orden = orden[:n]
-    usados = {}
-    segs = []
-    for i, f in enumerate(orden):
+        previo = lote[-1]
+    usados, segs = {}, []
+    for i, (f, dur) in enumerate(zip(orden, durs)):
         out = tmp / f"flash_{i:03d}.mp4"
-        # largo del corte con un poco de variación para que se sienta ágil
-        dur = round(corte * rnd.choice([0.8, 1.0, 1.0, 1.25]), 2)
-        if f.suffix.lower() in vids:
+        flash = (i % 4 == 0) or i == len(durs) - 1   # destello cada 4 cortes y en el último
+        if f.suffix.lower() in VIDS:
             d = duracion(f)
             veces = usados.get(f, 0)
             usados[f] = veces + 1
-            # cada vez que se repite el mismo video, toma otro tramo
-            fr = (0.15 + 0.31 * veces + rnd.uniform(0, 0.1)) % 0.9
-            segmento_video(f, max(0, d * fr - dur / 2) if d > dur * 2 else 0, dur, out)
+            fr = (0.10 + 0.37 * veces + rnd.uniform(0, 0.12)) % 0.85   # otro tramo cada vez
+            segmento_video(f, max(0.0, d * fr) if d > dur + 0.3 else 0.0, dur, out, i, flash)
         else:
-            segmento_foto(f, dur, out, i)
+            segmento_foto(f, dur, out, i, flash)
         segs.append(out)
+    print(f"{len(segs)} cortes de {durs[0]:.2f}s a {durs[-1]:.2f}s")
     return segs, archivos
 
 
@@ -164,10 +178,10 @@ def fondo_tarjeta(clips, dur, tmp, idx, rnd):
     f = rnd.choice(clips)
     out = tmp / f"fondo_{idx}.mp4"
     vf = (f"fps={FPS},{CUADRO},"
-          f"zoompan=z='1.0+0.05*on/{int(dur*FPS)}':d=1:s={W}x{H}:fps={FPS}"
+          f"zoompan=z='1.0+0.06*on/{int(dur*FPS)}':d=1:s={W}x{H}:fps={FPS}"
           f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',"
-          f"gblur=sigma=3,eq=brightness=-0.20:contrast=1.05:saturation=1.05,"
-          f"fade=t=in:st=0:d=0.1:color=white")
+          f"gblur=sigma=2.5,eq=brightness=-0.18:contrast=1.06:saturation=1.05,"
+          f"noise=alls=4:allf=t,fade=t=in:st=0:d=0.1:color=white")
     if f.suffix.lower() in VIDS:
         d = duracion(f)
         run(["ffmpeg", "-y", "-ss", f"{max(0, d*rnd.uniform(0.1, 0.6)):.2f}", "-t", f"{dur:.2f}",
@@ -193,8 +207,8 @@ def hacer_tarjeta(idx, spec, tmp, clips, rnd):
     carpeta.mkdir()
     for k in range(n):
         t = k / max(1, n - 1)
-        esc = 1.0 + 0.04 * t                       # empuje lento hacia adentro
-        alfa = min(1.0, k / 6)                      # aparece suave en 6 cuadros
+        esc = 1.0 + 0.04 * t + (0.16 * (1 - k / 5) ** 2 if k < 5 else 0)   # golpe seco al entrar y empuje lento
+        alfa = min(1.0, (k + 1) / 3)                # aparece en 3 cuadros
         w2, h2 = int(W * esc), int(H * esc)
         capa = texto.resize((w2, h2), Image.BILINEAR)
         capa = capa.crop(((w2 - W) // 2, (h2 - H) // 2, (w2 - W) // 2 + W, (h2 - H) // 2 + H))
@@ -222,15 +236,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--clips", type=Path, default=AQUI / "clips", help="carpeta con tus videos/fotos")
     ap.add_argument("--salida", type=Path, default=AQUI / "reel_un_camino_con_corazon.mp4")
-    ap.add_argument("--flash", type=float, default=8.0, help="segundos de flashes de naturaleza")
-    ap.add_argument("--corte", type=float, default=0.4, help="largo de cada flash (s)")
+    ap.add_argument("--flash", type=float, default=6.5, help="segundos de flashes de naturaleza")
+    ap.add_argument("--corte", type=float, default=0.55, help="largo del primer corte (s); después se acelera")
+    ap.add_argument("--minimo", type=float, default=0.14, help="largo del corte más rápido (s)")
     ap.add_argument("--musica", type=Path, help="audio opcional (mp3/m4a/wav)")
     ap.add_argument("--semilla", type=int, default=7, help="cambia el orden de los flashes")
     a = ap.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="reel_") as t:
         tmp = Path(t)
-        partes, archivos = hacer_flashes(a.clips, a.flash, a.corte, tmp, a.semilla)
+        partes, archivos = hacer_flashes(a.clips, a.flash, a.corte, a.minimo, tmp, a.semilla)
         rnd = random.Random(a.semilla + 1)
         partes += [hacer_tarjeta(i, s, tmp, archivos, rnd) for i, s in enumerate(TARJETAS)]
         lista = tmp / "lista.txt"
