@@ -114,24 +114,30 @@ def hacer_flashes(clips_dir, total, corte, minimo, tmp, semilla):
         sys.exit(f"No hay clips en {clips_dir}. Poné ahí tus videos/fotos de naturaleza.")
     rnd = random.Random(semilla)
     durs = ritmo_trailer(total, corte, minimo)
-    orden, previo = [], None
+    largo = {f: (duracion(f) if f.suffix.lower() in VIDS else 0.0) for f in archivos}
+    # Orden sin repetir: primero cada archivo una vez; las vueltas siguientes solo usan
+    # los videos largos (así el segundo tramo es otro y no se nota la repetición).
+    orden, previo, vuelta = [], None, 0
     while len(orden) < len(durs):
-        lote = archivos[:]
+        lote = [f for f in archivos if vuelta == 0 or largo[f] >= 6.0] or archivos[:]
         rnd.shuffle(lote)
         if lote[0] == previo and len(lote) > 1:
             lote[0], lote[-1] = lote[-1], lote[0]
         orden += lote
         previo = lote[-1]
+        vuelta += 1
     usados, segs = {}, []
     for i, (f, dur) in enumerate(zip(orden, durs)):
         out = tmp / f"flash_{i:03d}.mp4"
         flash = False
         if f.suffix.lower() in VIDS:
-            d = duracion(f)
+            d = largo[f]
             veces = usados.get(f, 0)
             usados[f] = veces + 1
-            fr = (0.10 + 0.37 * veces + rnd.uniform(0, 0.12)) % 0.85   # otro tramo cada vez
-            segmento_video(f, max(0.0, d * fr) if d > dur + 0.3 else 0.0, dur, out, i, flash)
+            # primera vez: tramo de la primera mitad; segunda: de la segunda mitad
+            lo, hi = [(0.05, 0.40), (0.55, 0.85), (0.40, 0.55)][veces % 3]
+            ini = rnd.uniform(lo, hi) * max(0.0, d - dur - 0.1)
+            segmento_video(f, ini, dur, out, i, flash)
         else:
             segmento_foto(f, dur, out, i, flash)
         segs.append(out)
