@@ -12,13 +12,16 @@ Sale un MP4 vertical 1080x1920, 30 fps, listo para subir a Instagram.
 Necesita: ffmpeg y Pillow.
 """
 import argparse
+import math
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 AQUI = Path(__file__).resolve().parent
@@ -35,13 +38,18 @@ F_SERIF_N = AQUI / "fuentes/cormorant.ttf"
 # Las 4 primeras flotan sobre clips de naturaleza oscurecidos; la última es el cierre
 # de marca sobre crema. Zona segura de Instagram: texto al centro.
 TARJETAS = [
-    (["Este fin de semana"], 1.2, F_SANS, 104, 0, CREMA),
-    (["Retiro inmersivo", "en la naturaleza"], 1.7, F_SANS, 104, 0, CREMA),
-    (["Queda un solo lugar"], 1.4, F_SANS, 104, 0, CREMA),
-    (["Dejá de pensarla", "tanto y vení"], 2.0, F_SANS, 104, 0, CREMA),
-    (["UN CAMINO", "CON CORAZÓN"], 2.8, F_SANS, 84, 12, VERDE),
+    (["Este fin de semana"], 1.4, F_SANS, 104, 0, CREMA),
+    (["Retiro inmersivo", "en la naturaleza"], 2.0, F_SANS, 104, 0, CREMA),
+    (["Queda un solo lugar"], 1.6, F_SANS, 104, 0, CREMA),
+    (["Dejá de pensarla", "tanto y vení"], 2.3, F_SANS, 104, 0, CREMA),
 ]
-FINAL = len(TARJETAS) - 1
+FINAL = -1   # el cierre de marca ahora lo arma hacer_cierre()
+
+# Cierre: la fecha y el lugar aparecen con un clic de mouse.
+FECHA = "12 y 13 de diciembre"
+LUGAR = "Diego Gaynor"
+CIERRE_DUR = 6.0      # s
+T_CLIC = 1.45         # s dentro del cierre en que se hace el clic
 VIDS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 FOTOS = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -228,11 +236,146 @@ def hacer_tarjeta(idx, spec, tmp, clips, rnd):
     return out
 
 
+
+def flecha(escala=7, ss=4):
+    """Puntero de mouse clásico (blanco con borde negro y sombra). Devuelve (imagen, pad)."""
+    pts = [(0, 0), (0, 17), (4.5, 13), (7.5, 20), (10, 19), (7, 12.5), (12.5, 12.5)]
+    pad = 14 * ss
+    w, h = int(14 * escala * ss) + 2 * pad, int(22 * escala * ss) + 2 * pad
+    xy = [(pad + x * escala * ss, pad + y * escala * ss) for x, y in pts]
+    sombra = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(sombra).polygon([(x + 3 * ss, y + 6 * ss) for x, y in xy], fill=(0, 0, 0, 110))
+    sombra = sombra.filter(ImageFilter.GaussianBlur(5 * ss))
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.polygon(xy, fill=(20, 20, 20, 255), outline=(20, 20, 20, 255), width=int(2.6 * ss))
+    d.polygon(xy, fill=(255, 255, 255, 255))
+    img = Image.alpha_composite(sombra, img)
+    img = img.resize((w // ss, h // ss), Image.LANCZOS)
+    return img, pad // ss
+
+
+def ease_out(x):
+    x = min(1.0, max(0.0, x))
+    return 1 - (1 - x) ** 3
+
+
+def ease_io(x):
+    x = min(1.0, max(0.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def pegar(base, capa, cx, cy, escala=1.0, alfa=1.0):
+    """Pega `capa` centrada en (cx, cy) con escala y opacidad."""
+    if escala != 1.0:
+        capa = capa.resize((max(1, int(capa.width * escala)), max(1, int(capa.height * escala))), Image.BILINEAR)
+    if alfa < 1.0:
+        capa = capa.copy()
+        capa.putalpha(capa.getchannel("A").point(lambda v: int(v * alfa)))
+    base.alpha_composite(capa, (int(cx - capa.width / 2), int(cy - capa.height / 2)))
+
+
+def hacer_cierre(tmp):
+    """Marca arriba; el cursor llega, hace clic y aparecen la fecha y el lugar."""
+    n = int(CIERRE_DUR * FPS)
+    marca = ["UN CAMINO", "CON CORAZÓN"]
+    f_marca = ajustar_fuente(F_SANS, marca, W - 200, 84, 12)
+    capa_marca = capa_texto(marca, f_marca, VERDE, 12, sombra=False)
+    # píldora con la fecha
+    f_fecha = ImageFont.truetype(str(F_SANS), 66)
+    pw, ph = int(f_fecha.getlength(FECHA)) + 150, 170
+    pil = Image.new("RGBA", (pw + 40, ph + 40), (0, 0, 0, 0))
+    dp = ImageDraw.Draw(pil)
+    dp.rounded_rectangle((20, 20, 20 + pw, 20 + ph), radius=ph // 2, fill=VERDE)
+    asc, desc = f_fecha.getmetrics()
+    dp.text((20 + (pw - f_fecha.getlength(FECHA)) / 2, 20 + (ph - asc - desc) / 2 - 2), FECHA, font=f_fecha, fill=CREMA)
+    # lugar
+    f_lugar = ImageFont.truetype(str(F_SANS), 60)
+    lug = Image.new("RGBA", (int(f_lugar.getlength(LUGAR)) + 40, 100), (0, 0, 0, 0))
+    ImageDraw.Draw(lug).text((20, 10), LUGAR, font=f_lugar, fill=TEXTO)
+    cur, pad = flecha()
+    PX, PY = W // 2, 1010            # centro de la píldora
+    LY = 1180                        # centro del lugar
+    A, C, D = (1180, 1560), (PX + 70, PY + 30), (930, 1290)   # entrada, clic, salida del cursor
+    carpeta = tmp / "cierre"
+    carpeta.mkdir()
+    for k in range(n):
+        t = k / FPS
+        cuadro = Image.new("RGBA", (W, H), FONDO)
+        a_marca = min(1.0, k / 10)
+        m = capa_marca.copy()
+        m.putalpha(m.getchannel("A").point(lambda v: int(v * a_marca)))
+        cuadro.alpha_composite(m, (0, -300))
+        # píldora (aparece con el clic)
+        tt = t - T_CLIC
+        if tt >= 0:
+            pop = 0.88 + 0.12 * ease_out(tt / 0.12) + 0.05 * math.sin(min(1, tt / 0.3) * math.pi)
+            pegar(cuadro, pil, PX, PY, pop, min(1.0, tt / 0.06))
+            tl = tt - 0.22
+            if tl >= 0:
+                pegar(cuadro, lug, PX, LY + 14 * (1 - ease_out(tl / 0.3)), 1.0, min(1.0, tl / 0.25))
+            # onda del clic
+            if tt < 0.55:
+                r = 16 + 130 * ease_out(tt / 0.55)
+                onda = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+                ImageDraw.Draw(onda).ellipse((200 - r, 200 - r, 200 + r, 200 + r),
+                                             outline=MALVA + f"{int(210 * (1 - tt / 0.55)):02x}", width=7)
+                cuadro.alpha_composite(onda, (C[0] - 200, C[1] - 200))
+        # cursor
+        if t < 0.35:
+            pos, al = A, 0.0
+        elif t < T_CLIC - 0.1:
+            u = ease_out((t - 0.35) / (T_CLIC - 0.1 - 0.35))
+            pos = (A[0] + (C[0] - A[0]) * u, A[1] + (C[1] - A[1]) * u + 70 * math.sin(u * math.pi) * (1 - u))
+            al = min(1.0, (t - 0.35) / 0.12)
+        elif t < T_CLIC + 0.5:
+            pos, al = C, 1.0
+        else:
+            u = ease_io((t - T_CLIC - 0.5) / 0.9)
+            pos = (C[0] + (D[0] - C[0]) * u, C[1] + (D[1] - C[1]) * u)
+            al = 1.0 - ease_io((t - 3.4) / 0.6)
+        esc = 1.0
+        if T_CLIC <= t < T_CLIC + 0.2:             # el cursor se hunde al hacer clic
+            esc = 1 - 0.14 * math.sin((t - T_CLIC) / 0.2 * math.pi)
+        if al > 0:
+            pegar(cuadro, cur, pos[0] - pad + cur.width / 2, pos[1] - pad + cur.height / 2, esc, al)
+        cuadro.convert("RGB").save(carpeta / f"{k:04d}.png")
+    out = tmp / "cierre.mp4"
+    run(["ffmpeg", "-y", "-framerate", str(FPS), "-i", str(carpeta / "%04d.png"), *ENC, str(out)])
+    shutil.rmtree(carpeta)
+    return out
+
+
+def clic_audio(ruta, total, t_clic, sr=48000):
+    """Clic de mouse sintetizado: botón que baja (más fuerte) y sube (más suave)."""
+    rng = np.random.default_rng(3)
+    y = np.zeros(int(total * sr) + sr, dtype=np.float64)
+
+    def toque(t0, amp, f):
+        L = int(0.07 * sr)
+        x = np.arange(L) / sr
+        ruido = np.diff(rng.standard_normal(L + 1)) * np.exp(-x / 0.0022)
+        tono = np.sin(2 * np.pi * f * x) * np.exp(-x / 0.0035)
+        golpe = np.sin(2 * np.pi * 240 * x) * np.exp(-x / 0.010)
+        s_ = amp * (0.55 * ruido / 1.6 + 0.45 * tono + 0.35 * golpe)
+        i = int(t0 * sr)
+        y[i:i + L] += s_
+
+    toque(t_clic, 0.9, 1900)
+    toque(t_clic + 0.095, 0.5, 2500)
+    y = np.clip(y / max(1e-9, np.abs(y).max()) * 0.85, -1, 1)
+    with wave.open(str(ruta), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((y * 32767).astype("<i2").tobytes())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--clips", type=Path, default=AQUI / "clips", help="carpeta con tus videos/fotos")
     ap.add_argument("--salida", type=Path, default=AQUI / "reel_un_camino_con_corazon.mp4")
-    ap.add_argument("--flash", type=float, default=6.5, help="segundos de flashes de naturaleza")
+    ap.add_argument("--flash", type=float, default=11.7, help="segundos de flashes de naturaleza")
     ap.add_argument("--corte", type=float, default=0.6, help="largo del primer corte (s); después se acelera")
     ap.add_argument("--minimo", type=float, default=0.2, help="largo del corte más rápido (s)")
     ap.add_argument("--musica", type=Path, help="audio opcional (mp3/m4a/wav)")
@@ -244,18 +387,24 @@ def main():
         partes, archivos = hacer_flashes(a.clips, a.flash, a.corte, a.minimo, tmp, a.semilla)
         rnd = random.Random(a.semilla + 1)
         partes += [hacer_tarjeta(i, s, tmp, archivos, rnd) for i, s in enumerate(TARJETAS)]
+        t_antes = sum(duracion(p) for p in partes)
+        partes.append(hacer_cierre(tmp))
         lista = tmp / "lista.txt"
         lista.write_text("".join(f"file '{p}'\n" for p in partes))
         crudo = tmp / "crudo.mp4"
         run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lista), "-c", "copy", str(crudo)])
         total = duracion(crudo)
-        cmd = ["ffmpeg", "-y", "-i", str(crudo)]
-        if a.musica:
-            cmd += ["-i", str(a.musica), "-map", "0:v", "-map", "1:a",
-                    "-af", f"afade=t=in:d=0.3,afade=t=out:st={total-1.2:.2f}:d=1.2",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        clic = tmp / "clic.wav"
+        clic_audio(clic, total, t_antes + T_CLIC)
+        cmd = ["ffmpeg", "-y", "-i", str(crudo), "-i", str(clic)]
+        if a.musica:   # música abajo, el clic encima
+            cmd += ["-i", str(a.musica), "-filter_complex",
+                    f"[2:a]volume=0.55,afade=t=in:d=0.3,afade=t=out:st={total-1.2:.2f}:d=1.2[m];"
+                    "[1:a][m]amix=inputs=2:duration=first:dropout_transition=0,volume=2[a]",
+                    "-map", "0:v", "-map", "[a]"]
         else:
-            cmd += ["-c", "copy"]
+            cmd += ["-map", "0:v", "-map", "1:a"]
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.2f}"]
         cmd += ["-movflags", "+faststart", str(a.salida)]
         run(cmd)
     print(f"Listo: {a.salida}  ({total:.1f} s)")
