@@ -27,7 +27,7 @@ W, H, FPS = 1080, 1920, 30
 # Paleta y tipografías de la marca (docs/BRIEF.md, globals.css)
 VERDE, CREMA, FONDO = "#5b6440", "#f6ebd8", "#f1ece6"
 MALVA, NARANJA, TEXTO = "#c295b3", "#e0a358", "#353535"
-F_SANS = AQUI / "fuentes/opensauce-700.ttf"
+F_SANS = AQUI / "fuentes/opensauce-500.ttf"
 F_SERIF = AQUI / "fuentes/cormorant-italic.ttf"
 F_SERIF_N = AQUI / "fuentes/cormorant.ttf"
 
@@ -35,11 +35,11 @@ F_SERIF_N = AQUI / "fuentes/cormorant.ttf"
 # Las 4 primeras flotan sobre clips de naturaleza oscurecidos; la última es el cierre
 # de marca sobre crema. Zona segura de Instagram: texto al centro.
 TARJETAS = [
-    (["ESTE FIN", "DE SEMANA"], 1.0, F_SANS, 84, 14, CREMA),
-    (["retiro inmersivo", "en la naturaleza"], 1.5, F_SERIF, 150, 0, CREMA),
-    (["QUEDA UN", "SOLO LUGAR"], 1.2, F_SANS, 92, 16, CREMA),
-    (["dejá de pensarla", "tanto y vení"], 1.8, F_SERIF, 150, 0, CREMA),
-    (["UN CAMINO", "CON CORAZÓN"], 2.8, F_SERIF_N, 170, 10, VERDE),
+    (["Este fin de semana"], 1.2, F_SANS, 104, 0, CREMA),
+    (["Retiro inmersivo", "en la naturaleza"], 1.7, F_SANS, 104, 0, CREMA),
+    (["Queda un solo lugar"], 1.4, F_SANS, 104, 0, CREMA),
+    (["Dejá de pensarla", "tanto y vení"], 2.0, F_SANS, 104, 0, CREMA),
+    (["UN CAMINO", "CON CORAZÓN"], 2.8, F_SANS, 84, 12, VERDE),
 ]
 FINAL = len(TARJETAS) - 1
 VIDS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
@@ -62,14 +62,13 @@ def duracion(path):
 ENC = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
        "-r", str(FPS), "-an"]
 # Look limpio: un poco de contraste y color, grano muy fino de película.
-GRADO = ("eq=contrast=1.12:saturation=1.15:brightness=0.0:gamma=0.97,"
-         "noise=alls=5:allf=t,unsharp=5:5:0.5")
+GRADO = "eq=contrast=1.05:saturation=1.08"
 CUADRO = f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W*2}:{H*2},setsar=1"
 
 
 def zoom_expr(n, k):
     """Golpe de zoom: alterna entrar y salir para que cada corte empuje distinto."""
-    return (f"1+0.14*on/{n}" if k % 2 == 0 else f"1.14-0.14*on/{n}")
+    return f"1+0.04*on/{n}"
 
 
 def vf_corte(dur, k, flash):
@@ -77,8 +76,6 @@ def vf_corte(dur, k, flash):
     vf = (f"fps={FPS},{CUADRO},"
           f"zoompan=z='{zoom_expr(n, k)}':d=1:s={W}x{H}:fps={FPS}"
           f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',{GRADO}")
-    if flash:   # destello blanco de 3 cuadros al golpe
-        vf += ",fade=t=in:st=0:d=0.1:color=white"
     return vf
 
 
@@ -96,7 +93,7 @@ def ritmo_trailer(total, inicio, minimo):
     """Cortes que se aceleran como el montaje de un trailer: largo → relámpago."""
     durs, t, d = [], 0.0, inicio
     while t < total:
-        d = max(minimo, d * 0.90)
+        d = max(minimo, d * 0.92)
         d = round(d * 30) / 30
         durs.append(d)
         t += d
@@ -120,7 +117,7 @@ def hacer_flashes(clips_dir, total, corte, minimo, tmp, semilla):
     usados, segs = {}, []
     for i, (f, dur) in enumerate(zip(orden, durs)):
         out = tmp / f"flash_{i:03d}.mp4"
-        flash = (i % 4 == 0) or i == len(durs) - 1   # destello cada 4 cortes y en el último
+        flash = False
         if f.suffix.lower() in VIDS:
             d = duracion(f)
             veces = usados.get(f, 0)
@@ -180,8 +177,7 @@ def fondo_tarjeta(clips, dur, tmp, idx, rnd):
     vf = (f"fps={FPS},{CUADRO},"
           f"zoompan=z='1.0+0.06*on/{int(dur*FPS)}':d=1:s={W}x{H}:fps={FPS}"
           f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',"
-          f"gblur=sigma=2.5,eq=brightness=-0.18:contrast=1.06:saturation=1.05,"
-          f"noise=alls=4:allf=t,fade=t=in:st=0:d=0.1:color=white")
+          f"gblur=sigma=2.5,eq=brightness=-0.20:contrast=1.04:saturation=1.0")
     if f.suffix.lower() in VIDS:
         d = duracion(f)
         run(["ffmpeg", "-y", "-ss", f"{max(0, d*rnd.uniform(0.1, 0.6)):.2f}", "-t", f"{dur:.2f}",
@@ -207,8 +203,8 @@ def hacer_tarjeta(idx, spec, tmp, clips, rnd):
     carpeta.mkdir()
     for k in range(n):
         t = k / max(1, n - 1)
-        esc = 1.0 + 0.04 * t + (0.16 * (1 - k / 5) ** 2 if k < 5 else 0)   # golpe seco al entrar y empuje lento
-        alfa = min(1.0, (k + 1) / 3)                # aparece en 3 cuadros
+        esc = 1.0 + 0.03 * t                       # empuje muy lento
+        alfa = min(1.0, (k + 1) / 8)                # fundido suave de 8 cuadros
         w2, h2 = int(W * esc), int(H * esc)
         capa = texto.resize((w2, h2), Image.BILINEAR)
         capa = capa.crop(((w2 - W) // 2, (h2 - H) // 2, (w2 - W) // 2 + W, (h2 - H) // 2 + H))
@@ -237,8 +233,8 @@ def main():
     ap.add_argument("--clips", type=Path, default=AQUI / "clips", help="carpeta con tus videos/fotos")
     ap.add_argument("--salida", type=Path, default=AQUI / "reel_un_camino_con_corazon.mp4")
     ap.add_argument("--flash", type=float, default=6.5, help="segundos de flashes de naturaleza")
-    ap.add_argument("--corte", type=float, default=0.55, help="largo del primer corte (s); después se acelera")
-    ap.add_argument("--minimo", type=float, default=0.14, help="largo del corte más rápido (s)")
+    ap.add_argument("--corte", type=float, default=0.6, help="largo del primer corte (s); después se acelera")
+    ap.add_argument("--minimo", type=float, default=0.2, help="largo del corte más rápido (s)")
     ap.add_argument("--musica", type=Path, help="audio opcional (mp3/m4a/wav)")
     ap.add_argument("--semilla", type=int, default=7, help="cambia el orden de los flashes")
     a = ap.parse_args()
